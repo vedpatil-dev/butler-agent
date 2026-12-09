@@ -1,7 +1,11 @@
 name: Release Binaries
 
+# Trigger release automation on release/v* branches in addition to v* tags and manual dispatches.
+# Branch pushes auto-bump version files before building binaries and publishing the GitHub Release.
 on:
   push:
+    branches:
+      - "release/v*"
     tags:
       - "v*"
   workflow_dispatch:
@@ -10,7 +14,51 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Compute the release tag and target commit SHA once so all downstream build jobs share one source ref.
+      # For release/v* pushes, version updates are committed back to the release branch before building artifacts.
+      - name: Resolve release target and bump version files
+        id: meta
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "branch" ] && [[ "$REF_NAME" == release/v* ]]; then
+            tag=$(python3 scripts/bump_version.py "$REF_NAME" --github-output "$GITHUB_OUTPUT" | sed -n 's/^tag=//p')
+            if [ -n "$(git status --porcelain README.md pyproject.toml)" ]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add README.md pyproject.toml
+              git commit -m "Release: bump version to $tag"
+              git push origin "HEAD:$REF_NAME"
+            fi
+            echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: [prepare]
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +80,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -55,6 +105,7 @@ jobs:
           path: ${{ matrix.artifact }}
 
   build-alpine:
+    needs: [prepare]
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +119,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - name: Build standalone musl binary in Alpine container
         run: |
@@ -84,8 +137,8 @@ jobs:
           path: ${{ matrix.artifact }}
 
   release:
-    needs: [build, build-alpine]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare, build, build-alpine]
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -93,6 +146,11 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      # Publish release assets against the prepared tag and commit SHA with auto-generated release notes.
+      # Omitting prerelease keeps GitHub's /releases/latest/download URL working for install.sh and install.ps1.
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ needs.prepare.outputs.sha }}
+          generate_release_notes: true
           files: artifacts/*
