@@ -1,6 +1,8 @@
 [project]
 name = "local-agent"
-version = "0.1.0b1"
+# Bump package version to match the v0.1.1-beta tag so source metadata stays aligned with releases.
+# Future wheel and editable installs will report version 0.1.1b1 instead of 0.1.0b1.
+version = "0.1.1b1"
 description = "Local agentic coding assistant on Ollama + Qwen3.5-9B"
 requires-python = ">=3.12"
 dependencies = [
