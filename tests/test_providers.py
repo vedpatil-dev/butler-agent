@@ -645,3 +645,32 @@ def test_other_chats_detects_live_peers_and_drops_stale_files(tmp_path, monkeypa
     finally:
         p.kill(); p.wait()
     assert not main._other_chats() and not (main.CHATS / str(p.pid)).exists()   # a dead peer is cleaned up
+
+
+def test_agy_passthrough_does_not_swallow_native_or_approval():
+    # Verify that Butler-managed commands remain local while antigravity-native commands still pass through.
+    # This guards against regressions where `/native` or `/approval` are swallowed by `agy -p`.
+    from agent.main import _is_agy_passthrough, complete_command
+    assert complete_command("/nat", "antigravity") == ["/native"]
+    assert complete_command("/app", "antigravity") == ["/approval"]
+    assert _is_agy_passthrough("/native") is False
+    assert _is_agy_passthrough("/approval readonly") is False
+    assert _is_agy_passthrough("/model") is False
+    assert _is_agy_passthrough("/effort high") is False
+    assert _is_agy_passthrough("/help") is True
+    assert _is_agy_passthrough("/skills") is True
+    assert _is_agy_passthrough("/tmp/foo.png", dropped=True) is False
+
+
+def test_normalize_argv_defaults_flag_invocations_to_chat():
+    # Ensure flag-led invocations like `butler -C <dir> --continue` route to `chat` rather than failing subcommand lookup.
+    # Preserving top-level `-h`/`--help` and explicit subcommands ensures normal CLI help and subcommand routing stay intact.
+    from agent.main import _normalize_argv
+    assert _normalize_argv([]) == ["chat"]
+    assert _normalize_argv(["-C", "/home/ved1345", "--continue"]) == ["chat", "-C", "/home/ved1345", "--continue"]
+    assert _normalize_argv(["--continue"]) == ["chat", "--continue"]
+    assert _normalize_argv(["-h"]) == ["-h"]
+    assert _normalize_argv(["--help"]) == ["--help"]
+    assert _normalize_argv(["run", "hi"]) == ["run", "hi"]
+    assert _normalize_argv(["chat", "--continue"]) == ["chat", "--continue"]
+    assert _normalize_argv(["bogus"]) == ["bogus"]

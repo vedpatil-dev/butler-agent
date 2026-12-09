@@ -268,9 +268,19 @@ EFFORT_AGENTS = tuple(n for n, c in EXTERNAL_AGENTS.items() if c.supports_effort
 # Claude's slash commands are NOT available in print mode (verified: `claude -p "/help"` replies
 # "isn't available in this environment"), so claude has no equivalent passthrough below - this
 # project's own /help, /provider, /model apply normally while claude is selected.
-AGY_RESERVED = ("/provider", "/exit", "/quit", "/new", "/clear", "/resume", "/history")
+# Reserve Butler-managed slash commands so antigravity passthrough never forwards them to `agy -p`.
+# Listing them here also adds them to antigravity tab-completion and lets cmd_chat handle them locally.
+AGY_RESERVED = ("/provider", "/exit", "/quit", "/new", "/clear", "/resume", "/history", "/native", "/approval")
 AGY_NATIVE_CMDS = ["/agents", "/changelog", "/config", "/credits", "/help", "/hooks",
                   "/model", "/permissions", "/plugin", "/skills", "/usage"]
+
+
+def _is_agy_passthrough(task: str, dropped: bool = False) -> bool:
+    # Forward unrecognized slash commands to `agy -p` while keeping Butler-managed commands local.
+    # Matching on the first whitespace-delimited token avoids prefix collisions and keeps `/native` and `/approval` local.
+    cmd = task.split(maxsplit=1)[0] if task else ""
+    return (task.startswith("/") and not dropped
+            and cmd not in AGY_RESERVED and cmd not in ("/model", "/effort"))
 
 
 LOCAL_CMDS = [c.split(maxsplit=1)[0] for c in COMMANDS]
@@ -615,8 +625,9 @@ def cmd_chat(a):
         # "/effort <level>" both error with "takes no arguments" - switching is done via its
         # --model / --effort CLI flags instead), and this project's versions offer a selection menu
         # when bare - so both are entirely ours to handle, never passed through natively.
-        if (agent is None and a.provider == "antigravity" and task.startswith("/") and not dropped
-                and not task.startswith(AGY_RESERVED) and not task.startswith(("/model", "/effort"))):
+        # Intercept only antigravity-native slash commands here so Butler commands like `/native` reach their local handlers.
+        # Passing `dropped` prevents dragged-in absolute file paths from being mistaken for slash commands.
+        if agent is None and a.provider == "antigravity" and _is_agy_passthrough(task, dropped):
             if task: a.session = _run_external(a.provider, task, a.model, banner=False, effort=a.effort,
                                                session=a.session, approval=a.approval).get("session") or a.session  # native agy command (not history)
             continue
@@ -743,6 +754,16 @@ def cmd_benchmark(a):
     sys.exit(subprocess.call([sys.executable, str(config.ROOT / "scripts" / "benchmark.py"), *a.rest]))
 
 
+def _normalize_argv(argv: list[str]) -> list[str]:
+    # Default bare and flag-only invocations (e.g. `butler -C <dir> --continue`) to the `chat` subcommand.
+    # Preserving `-h`/`--help` and explicit subcommands keeps top-level help and invalid-subcommand errors intact.
+    if not argv:
+        return ["chat"]
+    if argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
+        return ["chat", *argv]
+    return argv
+
+
 def main():
     p = argparse.ArgumentParser(prog="agent", description="Local agent on Ollama + Qwen3.5-9B")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -781,7 +802,9 @@ def main():
         s.set_defaults(f=f)
     s = sub.add_parser("benchmark", help="see scripts/benchmark.py --help"); s.add_argument("rest", nargs=argparse.REMAINDER)
     s.set_defaults(f=cmd_benchmark)
-    argv = sys.argv[1:] or ["chat"]  # bare `butler`/`agent` -> straight into chat, like claude/agy
+    # Normalize bare and flag-led invocations so commands printed by `_resume_hint()` route to `chat`.
+    # Explicit subcommands and top-level help flags pass through unchanged to argparse.
+    argv = _normalize_argv(sys.argv[1:])
     a = p.parse_args(argv)
     a.f(a)
 
